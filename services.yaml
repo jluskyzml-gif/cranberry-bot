@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: cranberry-bot
+    env: node
+    plan: free
+    buildCommand: |
+      npm ci
+      # Option A (fastest): we assume local-rag-index.json is already in the repo.
+      # Option B (build on deploy): uncomment next line AFTER you push docs/ too.
+      # node build-index.js
+    startCommand: node server.js
+    envVars:
+      - key: OPENAI_API_KEY
+        sync: false   # set in the Render dashboard
+      - key: OPENAI_MODEL
+        value: gpt-4o-mini
+      - key: PORT
+        value: "10000"   # Render provides PORT; Node will read it
+      - key: ADMIN_TOKEN
+        sync: false
+    healthCheckPath: /healthz

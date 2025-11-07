@@ -1,0 +1,163 @@
+<!doctype html>
+<html>
+  <head><meta charset="utf-8"><title>Cranberry Insights (demo)</title></head>
+  <body>
+  <h3>Cranberry Insights (demo)</h3>
+  <textarea id="q" rows="5" cols="80" placeholder="Ask a question..."></textarea><br/>
+
+  <!-- Buttons -->
+<button id="ask">Ask</button>
+<button id="stream">Stream</button>
+<button id="rag">RAG (Docs)</button>
+<button id="reindex">Rebuild Index</button>
+<button id="stats">Corpus Info</button>
+
+<pre id="out" style="white-space:pre-wrap"></pre>
+
+<!-- Pretty sources block -->
+<div id="sources" style="margin-top:12px; display:none;">
+  <div style="font-weight:600; margin-bottom:6px;">Sources</div>
+  <ol id="sources-list" style="margin:0; padding-left:18px;"></ol>
+</div>
+
+<pre id="log" style="white-space:pre-wrap; background:#f6f6f6; padding:8px;"></pre>
+
+  <script>
+    const out = document.getElementById('out');
+
+    // Regular non-streaming call
+    document.getElementById('ask').onclick = async () => {
+      const q = document.getElementById('q').value.trim();
+      if (!q) return;
+      out.textContent = '...thinking';
+      const r = await fetch('/chat', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ messages: [{ role: 'user', content: q }] })
+      });
+      const data = await r.json();
+      out.textContent = data?.content || JSON.stringify(data, null, 2);
+    };
+
+    // Streaming from /chat-stream
+    document.getElementById('stream').onclick = async () => {
+      const q = document.getElementById('q').value.trim();
+      if (!q) return;
+      out.textContent = '';
+      const r = await fetch('/chat-stream', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ messages: [{ role: 'user', content: q }] })
+      });
+      const reader = r.body.getReader();
+      const decoder = new TextDecoder();
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        out.textContent += decoder.decode(value, { stream: true });
+      }
+    };
+
+    // RAG (Responses API + File Search) from /chat-rag
+document.getElementById('rag').onclick = async () => {
+    const q = document.getElementById('q').value.trim();
+    if (!q) return;
+
+    const out = document.getElementById('out');
+    const sourcesBox = document.getElementById('sources');
+    const sourcesList = document.getElementById('sources-list');
+
+    out.textContent = '';
+    sourcesBox.style.display = 'none';
+    sourcesList.innerHTML = '';
+
+    const r = await fetch('/chat-rag', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ messages: [{ role: 'user', content: q }] })
+    });
+
+    const reader = r.body.getReader();
+    const decoder = new TextDecoder();
+
+    let full = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+
+      const chunk = decoder.decode(value, { stream: true });
+      full += chunk;
+
+      // Show running text, but strip the sources capsule while streaming
+      out.textContent = full.replace(/\[\[SOURCES\][\s\S]*\[\[\/SOURCES\]\]/, '').trimEnd();
+    }
+
+    // Parse the sources capsule after stream ends
+    const m = full.match(/\[\[SOURCES\]]([\s\S]*?)\[\[\/SOURCES\]\]/);
+    if (m) {
+      try {
+        const payload = JSON.parse(m[1]);
+        const files = Array.isArray(payload?.files) ? payload.files : [];
+
+        if (files.length) {
+          // Nice formatting: strip extensions, dedupe again, limit long names
+          const seen = new Set();
+          const pretty = files
+            .map(f => f.replace(/\.(pdf|txt|docx|csv)$/i, ''))
+            .filter(f => (seen.has(f) ? false : (seen.add(f), true)));
+
+          for (const name of pretty) {
+            const li = document.createElement('li');
+            li.textContent = name;
+            sourcesList.appendChild(li);
+          }
+          sourcesBox.style.display = '';
+        }
+      } catch {}
+    }
+  };
+
+
+  document.getElementById('reindex').onclick = async () => {
+    const adminToken = prompt('Enter admin token:');
+    if (!adminToken) return;
+
+    const logEl = document.getElementById('log');
+    logEl.textContent = 'Starting reindex...\n';
+
+    const r = await fetch('/admin/reindex', {
+      method: 'POST',
+      headers: {
+        'X-Admin-Token': adminToken
+      }
+    });
+
+    if (!r.ok) {
+      logEl.textContent += `Request failed: ${r.status} ${r.statusText}\n`;
+      return;
+    }
+
+    // Stream server logs as they arrive
+    const reader = r.body.getReader();
+    const decoder = new TextDecoder();
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      logEl.textContent += decoder.decode(value, { stream: true });
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    logEl.textContent += '\nDone.\n';
+  };
+  document.getElementById('stats').onclick = async () => {
+    const r = await fetch('/rag-stats');
+    const data = await r.json();
+    document.getElementById('out').textContent =
+      r.ok
+        ? `Total documents: ${data.total_documents}\nTotal chunks: ${data.total_chunks}\n\nFiles:\n- ` + data.filenames.join('\n- ')
+        : `Error: ${data.error || r.statusText}`;
+  };
+
+  </script>
+</body>
+</html>
